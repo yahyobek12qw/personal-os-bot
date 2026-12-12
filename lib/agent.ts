@@ -466,8 +466,9 @@ export async function apiNavbat() {
            where holat = 'ishlanmoqda' and updated_at < now() - interval '2 hours'`);
   return q(
     `select v.id, v.loyiha, v.brend_id, (select nom from brendlar b where b.id = v.brend_id) brend, v.tur, v.bosqich, v.buyruq, v.holat, v.natija, v.izohlar, v.urinish, v.ota_id, o.natija ota_natija,
-            -- Model bo'linishi (egasi qarori 2026-11-27): ssenariy va video yasash — Opus; qolgan hamma ish (nazorat, reja, tahlil, joylash) — Sonnet
-            case when v.holat = 'navbatda' and (v.tur in ('video','kunlik','studio') or v.bosqich = 'ssenariy') then 'opus' else 'sonnet' end ishchi,
+            -- Model bo'linishi (egasi qarori 2026-12-12, limitni tejash): faqat video yasash — Opus; ssenariy va qolgan hamma ish
+            -- (nazorat, reja, tahlil, joylash) — Sonnet. Avval (2026-11-27) ssenariy ham Opus edi.
+            case when v.holat = 'navbatda' and v.tur in ('video','kunlik','studio') then 'opus' else 'sonnet' end ishchi,
             to_char(v.created_at at time zone 'Asia/Tashkent','YYYY-MM-DD HH24:MI') yaratilgan
      from agent_vazifalar v left join agent_vazifalar o on o.id = v.ota_id
      where v.holat in ('navbatda','tasdiqlandi') and (v.kun is null or v.kun <= $1::date)
