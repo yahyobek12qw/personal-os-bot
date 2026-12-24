@@ -10,6 +10,7 @@ import { claudeChaqir, chaqiruvBor } from "./chaqir";
 import { serverdaJoyla, mediaBor, rejalanganlarniYakunla } from "./agent2";
 import { zernioBor } from "./zernio";
 import { tg, yubor, javob, esc, ILOVA_URL, type Klaviatura } from "./telegram";
+import { norm, qadamTop, oxirgiQadam, type Qadam } from "./qadam";
 
 export const HOLAT_BELGI: Record<string, string> = {
   navbatda: "⏳ Navbatda",
@@ -254,8 +255,7 @@ export async function navbatXabari(): Promise<{ text: string; kb: Klaviatura }> 
   for (const r of rows) {
     t.push(`<b>#${r.id}</b> ${HOLAT_BELGI[r.holat] ?? r.holat} · ${esc(String(r.buyruq).slice(0, 60))}`);
     if (r.holat === "ishlanmoqda") {
-      const q2 = (r.qadamlar ?? []) as any[];
-      const oxirgi = q2.length ? q2[q2.length - 1].matn : "boshlandi";
+      const oxirgi = oxirgiQadam((r.qadamlar ?? []) as Qadam[]) ?? "boshlandi";
       t.push(`   ↳ ${esc(oxirgi)} · ${davomiylik(r.otdi ?? 0)} o'tdi${r.taxmin_daq ? ` / ~${davomiylik(r.taxmin_daq)}` : ""}`);
     }
   }
@@ -535,13 +535,12 @@ export function standartReja(tur: string, buyruq: string): string[] {
   return ["Bilim va brendni o'qish", "5 ta hook", "Ssenariy va storyboard", "Caption va Telegram post", "Tekshiruv", "Natijani yuborish"];
 }
 
-const norm = (x: string) => x.toLowerCase().replace(/[‘’ʻ`']/g, "'").replace(/\s+/g, " ").trim();
 const chiziq = (f: number) => { const n = Math.round(f * 10); return "▰".repeat(n) + "▱".repeat(10 - n); };
 
 function rejaQatorlari(v: any, yakun: boolean) {
   const reja = (v.reja ?? []) as string[];
-  const log = (v.qadamlar ?? []) as { matn: string; vaqt: string }[];
-  const vaqti = (nom: string) => { const x = [...log].reverse().find((l) => norm(l.matn) === norm(nom)); return x ? ` <i>${hhmm(Date.parse(x.vaqt))}</i>` : ""; };
+  const log = (v.qadamlar ?? []) as Qadam[];
+  const vaqti = (nom: string) => { const x = qadamTop(log, nom); return x ? ` <i>${hhmm(Date.parse(x.vaqt))}</i>` : ""; };
   return reja.map((nom, i) => {
     if (yakun || i < v.joriy) return `✔️ ${esc(nom)}${vaqti(nom)}`;
     if (i === v.joriy) return `⏳ <b>${esc(nom)}</b> ← hozir`;
@@ -571,12 +570,17 @@ async function holatXabariniYangila(id: number, yakun?: string) {
   const v = (await q(`select id, buyruq, qadamlar, reja, joriy, taxmin_daq, boshlangan, holat_msg, model, rejim from agent_vazifalar where id = $1`, [id]))[0];
   if (!v) return;
   if (v.rejim === "toliq") return; // to'liq avtonom: har vazifa uchun jarayon xabari yo'q — muhim voqealarni Studiya OS o'zi yozadi
-  const text = holatMatni(v, yakun);
-  if (v.holat_msg) {
-    await tg("editMessageText", { chat_id: egasi(), message_id: v.holat_msg, text, parse_mode: "HTML" }).catch(() => {});
-  } else {
-    const m = await yubor(egasi(), text);
-    await q(`update agent_vazifalar set holat_msg = $2 where id = $1`, [id, m.message_id]);
+  // Jarayon xabari — yordamchi: Telegram xatosi agent so'rovini (natija, jarayon) yiqitmaydi
+  try {
+    const text = holatMatni(v, yakun);
+    if (v.holat_msg) {
+      await tg("editMessageText", { chat_id: egasi(), message_id: v.holat_msg, text, parse_mode: "HTML" }).catch(() => {});
+    } else {
+      const m = await yubor(egasi(), text);
+      await q(`update agent_vazifalar set holat_msg = $2 where id = $1`, [id, m.message_id]);
+    }
+  } catch (e) {
+    console.error("holat xabari", id, e);
   }
 }
 
@@ -760,13 +764,18 @@ function qisqaAjrat(n: Natija): string {
 function taklifTugmalari(id: number, n: Natija) {
   return (n.takliflar ?? []).slice(0, 3).map((t, i) => [{ text: `▶️ ${String(t.matn).slice(0, 40)}`, callback_data: `ag:tk:${id}:${i}` }]);
 }
+// Natija kelganda hozirgi qadam jurnalga yoziladi. Natija qayta yuborilsa joriy = reja uzunligi bo'ladi va
+// reja->>joriy null qaytaradi — bunda matnsiz yozuv qo'shilmaydi.
+const QADAM_YAKUN = `qadamlar = qadamlar || case when reja->>joriy is null then '[]'::jsonb
+                    else jsonb_build_array(jsonb_build_object('matn', reja->>joriy, 'vaqt', now())) end`;
+
 export async function apiNatija(id: number, n: Natija) {
   const v = (await q(`select id, buyruq, izohlar, tur, loyiha, suhbat_id, bosqich, rejim from agent_vazifalar where id = $1`, [id]))[0];
   if (!v) throw new Error("vazifa topilmadi");
   // To'liq avtonom (Studiya OS): tasdiq tugmalari va oraliq xabarlar yo'q — natija saqlanadi, keyingi qadamni
   // Studiya OS avtopiloti va nazoratchi agent hal qiladi (egasiga muhim voqealarni o'zi yozadi). Avtopilot darhol uyg'otiladi.
   if (v.rejim === "toliq") {
-    await q(`update agent_vazifalar set qadamlar = qadamlar || jsonb_build_array(jsonb_build_object('matn', reja->>joriy, 'vaqt', now())),
+    await q(`update agent_vazifalar set ${QADAM_YAKUN},
                     joriy = jsonb_array_length(reja), holat = 'bajarildi', natija = $2::jsonb, updated_at = now() where id = $1`, [id, JSON.stringify(n)]);
     await holatXabariniYangila(id, "tayyor");
     await panelYangila();
@@ -775,7 +784,7 @@ export async function apiNatija(id: number, n: Natija) {
   }
   // Studiya OS chatidan kelgan ssenariy / kadr / tahlil: botda qisqa xabar + chatga havola (tanlov chatda qilinadi)
   if (v.tur === "tahlil" && v.bosqich && String(v.buyruq).startsWith("Studiya OS chatidan")) {
-    await q(`update agent_vazifalar set qadamlar = qadamlar || jsonb_build_array(jsonb_build_object('matn', reja->>joriy, 'vaqt', now())),
+    await q(`update agent_vazifalar set ${QADAM_YAKUN},
                     joriy = jsonb_array_length(reja), holat = 'bajarildi', natija = $2::jsonb, updated_at = now() where id = $1`, [id, JSON.stringify(n)]);
     await holatXabariniYangila(id, "tayyor");
     const nom = { ssenariy: "📝 Ssenariy variantlari", kadr: "🖼 Kadr namunalari", tahlil: "📊 Loyiha tahlili", reja: "🗓 Loyiha rejasi", reja_tahlil: "📊 Reja natijasi" }[String(v.bosqich)] || "🤖 Natija";
@@ -794,7 +803,7 @@ export async function apiNatija(id: number, n: Natija) {
   }
   if (v.tur === "hisobot" || v.tur === "tahlil") {
     // Hisobot va tahlil tasdiq talab qilmaydi
-    await q(`update agent_vazifalar set qadamlar = qadamlar || jsonb_build_array(jsonb_build_object('matn', reja->>joriy, 'vaqt', now())),
+    await q(`update agent_vazifalar set ${QADAM_YAKUN},
                     joriy = jsonb_array_length(reja), holat = 'bajarildi', natija = $2::jsonb, updated_at = now() where id = $1`, [id, JSON.stringify(n)]);
     await holatXabariniYangila(id, "tayyor");
     const bosh = v.tur === "hisobot" ? "📊 <b>Akkaunt hisoboti</b>" : `🔎 <b>Tahlil #${id}</b> · <i>${esc(String(v.buyruq).slice(0, 80))}</i>`;
@@ -805,34 +814,47 @@ export async function apiNatija(id: number, n: Natija) {
     await panelYangila();
     return { tg_msg: m.message_id };
   }
-  await q(`update agent_vazifalar set qadamlar = qadamlar || jsonb_build_array(jsonb_build_object('matn', reja->>joriy, 'vaqt', now())),
-                  joriy = jsonb_array_length(reja) where id = $1`, [id]);
+  // Natija va holat AVVAL saqlanadi, keyin Telegram: xabar ketmasa ham video, caption va matnlar yo'qolmaydi
+  // (2026-12-24, #1084: Telegram video havolasini ocholmagan va natija bazaga yozilmay qolgan).
+  await q(`update agent_vazifalar set ${QADAM_YAKUN},
+                  joriy = jsonb_array_length(reja), holat = 'tasdiq', natija = $2::jsonb, updated_at = now() where id = $1`, [id, JSON.stringify(n)]);
   await holatXabariniYangila(id, "tayyor");
-  const sarlavha = `🤖 <b>#${id} tayyor</b> · <i>${esc(String(v.buyruq).slice(0, 80))}</i>`;
+  let msgId: number | null = null;
+  try {
+    msgId = await natijaXabari(id, String(v.buyruq), n);
+    await q(`update agent_vazifalar set tg_msg = $2 where id = $1`, [id, msgId]);
+  } catch (e) {
+    console.error("natija xabari", id, e);
+  }
+  await panelYangila();
+  return { tg_msg: msgId, ...(msgId === null ? { ogohlantirish: "Natija saqlandi, lekin Telegram xabari yuborilmadi. Qayta yuborish shart emas." } : {}) };
+}
+
+// Tasdiq xabari: media + matn + tugmalar. Telegram media havolasini ocholmasa — matn va havola yuboriladi.
+async function natijaXabari(id: number, buyruq: string, n: Natija): Promise<number> {
+  const sarlavha = `🤖 <b>#${id} tayyor</b> · <i>${esc(buyruq.slice(0, 80))}</i>`;
   const tana = esc(n.qisqa ? qisqaAjrat(n) : String(n.matn ?? "").length > 600 ? qisqaAjrat(n) + "\n<i>…to‘liq matn — ilovada</i>" : String(n.matn ?? "")) + ikkiMatn(n);
   const izoh = n.izoh ? `\n\n💬 <i>${esc(n.izoh)}</i>` : "";
   const kb = tasdiqTugmalari(id, Boolean(n.media_url || n.media_urls?.length));
-  let msgId: number;
+  const matnli = async (bosh: string) => (await yubor(egasi(), `${bosh}\n\n${tana.slice(0, 3800)}${izoh}`, kb)).message_id as number;
   if (n.media_urls && n.media_urls.length > 1) {
     // Karusel: avval rasmlar albomi, keyin matn + tugmalar
     await tg("sendMediaGroup", { chat_id: egasi(), media: n.media_urls.slice(0, 10).map((u, i) => ({ type: "photo", media: u, ...(i === 0 ? { caption: sarlavha, parse_mode: "HTML" } : {}) })) }).catch((e) => console.error("album", e));
-    msgId = (await yubor(egasi(), `${sarlavha}\n\n${tana.slice(0, 3800)}${izoh}`, kb)).message_id;
-  } else if (n.media_url) {
-    const usul = n.media_tur === "video" ? "sendVideo" : n.media_tur === "fayl" ? "sendDocument" : "sendPhoto";
-    const maydon = n.media_tur === "video" ? "video" : n.media_tur === "fayl" ? "document" : "photo";
-    const toliqMatn = `${sarlavha}\n\n${tana}${izoh}`;
-    if (toliqMatn.length <= 1000) {
-      msgId = (await tg(usul, { chat_id: egasi(), [maydon]: n.media_url, caption: toliqMatn, parse_mode: "HTML", reply_markup: { inline_keyboard: kb } })).message_id;
-    } else {
-      await tg(usul, { chat_id: egasi(), [maydon]: n.media_url, caption: sarlavha, parse_mode: "HTML" });
-      msgId = (await yubor(egasi(), `${tana.slice(0, 3800)}${izoh}`, kb)).message_id;
-    }
-  } else {
-    msgId = (await yubor(egasi(), `${sarlavha}\n\n${tana.slice(0, 3800)}${izoh}`, kb)).message_id;
+    return matnli(sarlavha);
   }
-  await q(`update agent_vazifalar set holat = 'tasdiq', natija = $2::jsonb, tg_msg = $3, updated_at = now() where id = $1`, [id, JSON.stringify(n), msgId]);
-  await panelYangila();
-  return { tg_msg: msgId };
+  if (!n.media_url) return matnli(sarlavha);
+  const usul = n.media_tur === "video" ? "sendVideo" : n.media_tur === "fayl" ? "sendDocument" : "sendPhoto";
+  const maydon = n.media_tur === "video" ? "video" : n.media_tur === "fayl" ? "document" : "photo";
+  const toliqMatn = `${sarlavha}\n\n${tana}${izoh}`;
+  const birga = toliqMatn.length <= 1000;
+  let media: any;
+  try {
+    media = await tg(usul, { chat_id: egasi(), [maydon]: n.media_url, caption: birga ? toliqMatn : sarlavha, parse_mode: "HTML", ...(birga ? { reply_markup: { inline_keyboard: kb } } : {}) });
+  } catch (e) {
+    console.error("natija media", id, e);
+    return matnli(`${sarlavha}\n🔗 ${esc(n.media_url)}`);
+  }
+  return birga ? media.message_id : (await yubor(egasi(), `${tana.slice(0, 3800)}${izoh}`, kb)).message_id;
 }
 
 export async function apiHolat(id: number, holat: string, izoh?: string, havola?: string, jim?: boolean) {

@@ -4,7 +4,7 @@
   "private": true,
   "description": "Telegram -> Notion Personal OS bot",
   "scripts": {
-    "test": "node --experimental-strip-types test/parse.test.ts"
+    "test": "node --experimental-strip-types test/parse.test.ts && node --experimental-strip-types test/qadam.test.ts"
   },
   "engines": {
     "node": ">=20"
