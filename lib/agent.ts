@@ -860,13 +860,17 @@ async function natijaXabari(id: number, buyruq: string, n: Natija): Promise<numb
 export async function apiHolat(id: number, holat: string, izoh?: string, havola?: string, jim?: boolean) {
   if (!HOLAT_BELGI[holat]) throw new Error("noto'g'ri holat");
   const link = havola || (izoh?.match(/https?:\/\/\S+/) ?? [])[0] || null;
+  // Xato sababi bazada ham qoladi: Studiya OS avtopiloti natija.izoh ga qarab qayta buyuradi (2026-12-24, #1092 va #1093 sababsiz qolgan)
+  const sabab = holat === "xato" && izoh ? String(izoh).slice(0, 1000) : null;
   const v = (await q(
     `update agent_vazifalar set holat = $2, updated_at = now(),
-       natija = case when $3::text is null then natija else coalesce(natija, '{}'::jsonb) || jsonb_build_object('havola', $3::text) end
-     where id = $1 returning id, buyruq`, [id, holat, link]))[0];
+       natija = case when $3::text is null and $4::text is null then natija
+                     else coalesce(natija, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object('havola', $3::text, 'izoh', $4::text)) end
+     where id = $1 returning id, buyruq`, [id, holat, link, sabab]))[0];
   if (!v) throw new Error("vazifa topilmadi");
   if (!jim && (izoh || holat === "joylandi" || holat === "xato")) {
-    await yubor(egasi(), `${HOLAT_BELGI[holat]} · <b>#${id}</b>\n<i>${esc(String(v.buyruq).slice(0, 80))}</i>${izoh ? `\n\n${esc(izoh)}` : ""}`);
+    await yubor(egasi(), `${HOLAT_BELGI[holat]} · <b>#${id}</b>\n<i>${esc(String(v.buyruq).slice(0, 80))}</i>${izoh ? `\n\n${esc(izoh)}` : ""}`)
+      .catch((e) => console.error("holat xabari", id, e)); // holat saqlangan: Telegram xatosi so'rovni yiqitmaydi
   }
   await panelYangila();
   return { ok: true };
